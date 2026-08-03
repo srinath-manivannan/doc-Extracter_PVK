@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bills — DocExtract</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --border: #e4e7ec; --border-strong: #d0d5dd;
+    --ink: #0f172a; --ink-2: #475569; --muted: #98a2b3;
+    --accent: #4f46e5; --accent-soft: #eef0fe; --accent-ink: #3730a3;
+    --good: #067647; --good-bg: #ecfdf3; --good-border: #abefc6;
+    --bad: #b42318; --bad-bg: #fef3f2;
+    --shadow: 0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.12);
+    --mono: "SF Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  }
+  :root[data-theme="dark"] {
+    --bg: #0b0f1a; --card: #111726; --border: #232b3d; --border-strong: #32405c;
+    --ink: #e6e9f0; --ink-2: #9aa4b8; --muted: #64748b;
+    --accent: #818cf8; --accent-soft: #1e2340; --accent-ink: #c7d2fe;
+    --good: #34d399; --good-bg: rgba(52,211,153,.1); --good-border: rgba(52,211,153,.3);
+    --bad: #f87171; --bad-bg: rgba(248,113,113,.1);
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px -12px rgba(0,0,0,.5);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--ink); min-height: 100vh; font-size: 14.5px; line-height: 1.55; }
+
+  .topbar { display: flex; align-items: center; justify-content: space-between;
+    padding: 0 clamp(1rem,4vw,2.5rem); height: 64px; background: var(--card);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  .brand { display: flex; align-items: center; gap: .75rem; text-decoration: none; color: inherit; }
+  .brand-mark { width: 34px; height: 34px; border-radius: 9px;
+    background: linear-gradient(135deg, var(--accent), #7c3aed);
+    display: grid; place-items: center; color: #fff; }
+  .brand-name { font-weight: 700; font-size: 1.02rem; }
+  .brand-sub { font-size: .74rem; color: var(--muted); margin-top: -2px; }
+  .nav-link { color: var(--accent); text-decoration: none; font-weight: 650; font-size: .88rem; }
+
+  .wrap { max-width: 1100px; margin: 0 auto; padding: clamp(1.2rem,3.5vw,2.4rem); }
+  .page-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    flex-wrap: wrap; margin-bottom: 1.4rem; }
+  .page-head h1 { font-size: 1.45rem; letter-spacing: -.02em; }
+  .page-head p { color: var(--ink-2); font-size: .88rem; }
+
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: var(--shadow); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+  th { text-align: left; font-size: .68rem; text-transform: uppercase; letter-spacing: .07em;
+    color: var(--muted); font-weight: 700; padding: .75rem 1rem; border-bottom: 1px solid var(--border);
+    background: var(--bg); white-space: nowrap; }
+  td { padding: .7rem 1rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  tr.selected { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; white-space: nowrap; }
+  th.num { text-align: right; }
+  .doc-tag { display: inline-block; font-size: .68rem; font-weight: 700; color: var(--accent-ink);
+    background: var(--accent-soft); border-radius: 5px; padding: .12rem .45rem; white-space: nowrap; }
+  .bill-title { font-weight: 650; }
+  .bill-meta { color: var(--muted); font-size: .76rem; font-family: var(--mono); }
+  .del-btn { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 1rem; padding: .15rem .3rem; border-radius: 6px; }
+  .del-btn:hover { color: var(--bad); background: var(--bad-bg); }
+  input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+  .tally { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    flex-wrap: wrap; padding: .9rem 1.2rem; background: var(--bg); border-top: 1px solid var(--border); }
+  .tally .sum { font-size: 1.05rem; font-weight: 750; }
+  .tally .sum small { color: var(--ink-2); font-weight: 600; font-size: .8rem; margin-right: .4rem; }
+  .btn { border: 1px solid var(--border); background: var(--card); color: var(--ink-2);
+    font: inherit; font-size: .84rem; font-weight: 650; padding: .5rem 1rem; border-radius: 8px;
+    cursor: pointer; }
+  .btn:hover { background: var(--bg); color: var(--ink); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { opacity: .9; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .empty { text-align: center; padding: 3.5rem 1.5rem; color: var(--muted); }
+  .empty b { color: var(--ink-2); display: block; margin-bottom: .25rem; }
+  .empty a { color: var(--accent); }
+
+  /* ---------- printable report ---------- */
+  #report { display: none; }
+  @media print {
+    body * { visibility: hidden; }
+    #report, #report * { visibility: visible; }
+    #report { display: block; position: absolute; inset: 0; padding: 24px; background: #fff; color: #000; }
+  }
+  #report { font-size: 13px; color: #000; background: #fff; }
+  #report h2 { text-align: center; font-size: 18px; margin-bottom: 2px; }
+  #report .r-sub { text-align: center; color: #444; font-size: 12px; margin-bottom: 14px; }
+  #report .r-meta { display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 12.5px; }
+  #report table { width: 100%; border-collapse: collapse; }
+  #report th, #report td { border: 1px solid #999; padding: 6px 8px; font-size: 12.5px; }
+  #report th { background: #f0f0f0; text-transform: none; letter-spacing: 0; color: #000; }
+  #report td.num, #report th.num { text-align: right; }
+  #report .r-total td { font-weight: 700; background: #f7f7f7; }
+  #report .r-words { margin-top: 8px; font-size: 12.5px; }
+  #report .r-sign { display: flex; justify-content: space-between; margin-top: 56px; font-size: 12.5px; }
+  #report .r-sign span { border-top: 1px solid #000; padding-top: 4px; min-width: 180px; text-align: center; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="/">
+    <div class="brand-mark">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h4"/></svg>
+    </div>
+    <div>
+      <div class="brand-name">DocExtract</div>
+      <div class="brand-sub">Reimbursement Bills</div>
+    </div>
+  </a>
+  <a class="nav-link" href="/">+ Extract new bill</a>
+</header>
+
+<main class="wrap">
+  <div class="page-head">
+    <div>
+      <h1>Saved bills</h1>
+      <p>Select the bills to claim, check the tally, then generate a printable report.</p>
+    </div>
+    <div style="display:flex; gap:.6rem">
+      <button class="btn" id="selectAllBtn" onclick="toggleAll()">Select all</button>
+      <button class="btn primary" id="reportBtn" onclick="generateReport()" disabled>Generate report</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="tableWrap"></div>
+    <div class="tally" id="tallyBar" style="display:none">
+      <span id="selInfo">0 bills selected</span>
+      <span class="sum"><small>Selected total</small>₹ <span id="selTotal">0.00</span></span>
+    </div>
+  </div>
+</main>
+
+<div id="report"></div>
+
+<script>
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  if (localStorage.getItem('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+
+  let bills = [];
+  const selected = new Set();
+
+  async function load() {
+    const res = await fetch('/api/v1/bills');
+    const data = await res.json();
+    bills = data.bills || [];
+    render();
+  }
+
+  function fmtAmt(a) { return (a || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+  function render() {
+    const wrap = document.getElementById('tableWrap');
+    if (!bills.length) {
+      wrap.innerHTML = `<div class="empty"><b>No bills saved yet</b>
+        Extract a document on the <a href="/">home page</a> and click "Save as bill".</div>`;
+      document.getElementById('tallyBar').style.display = 'none';
+      updateTally();
+      return;
+    }
+    wrap.innerHTML = `<div style="overflow-x:auto"><table>
+      <thead><tr>
+        <th></th><th>Bill</th><th>Type</th><th>Purpose</th><th>Bill date</th><th class="num">Amount (₹)</th><th></th>
+      </tr></thead>
+      <tbody>${bills.map(b => `
+        <tr class="${selected.has(b.id) ? 'selected' : ''}">
+          <td><input type="checkbox" ${selected.has(b.id) ? 'checked' : ''} onchange="toggleSel('${b.id}')"></td>
+          <td><div class="bill-title">${esc(b.title || b.file_name || '—')}</div>
+              <div class="bill-meta">${esc(b.bill_no ? 'No: ' + b.bill_no : b.file_name)}</div></td>
+          <td><span class="doc-tag">${esc(b.doc_type || 'unknown')}</span></td>
+          <td>${esc(b.purpose || '—')}</td>
+          <td>${esc(b.date || '—')}</td>
+          <td class="num">${fmtAmt(b.amount)}</td>
+          <td><button class="del-btn" title="Delete" onclick="delBill('${b.id}')">✕</button></td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+    document.getElementById('tallyBar').style.display = 'flex';
+    updateTally();
+  }
+
+  function toggleSel(id) {
+    selected.has(id) ? selected.delete(id) : selected.add(id);
+    render();
+  }
+  function toggleAll() {
+    if (selected.size === bills.length) selected.clear();
+    else bills.forEach(b => selected.add(b.id));
+    render();
+  }
+  function updateTally() {
+    const sel = bills.filter(b => selected.has(b.id));
+    const total = sel.reduce((s, b) => s + (b.amount || 0), 0);
+    document.getElementById('selInfo').textContent = `${sel.length} of ${bills.length} bills selected`;
+    document.getElementById('selTotal').textContent = fmtAmt(total);
+    document.getElementById('reportBtn').disabled = sel.length === 0;
+    document.getElementById('selectAllBtn').textContent =
+      selected.size === bills.length && bills.length ? 'Clear all' : 'Select all';
+  }
+
+  async function delBill(id) {
+    if (!confirm('Delete this bill?')) return;
+    await fetch('/api/v1/bills/' + id, { method: 'DELETE' });
+    selected.delete(id);
+    load();
+  }
+
+  /* ---- report ---- */
+  function parseDate(d) {
+    const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(d || '');
+    return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null;
+  }
+  function fmtD(dt) {
+    return dt ? String(dt.getDate()).padStart(2,'0') + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + dt.getFullYear() : '—';
+  }
+
+  function inWords(n) {
+    // Indian system, rupees only
+    const ones = ['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+    const tens = ['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+    const two = x => x < 20 ? ones[x] : tens[Math.floor(x/10)] + (x%10 ? ' ' + ones[x%10] : '');
+    const three = x => (x >= 100 ? ones[Math.floor(x/100)] + ' Hundred' + (x%100 ? ' ' : '') : '') + (x%100 ? two(x%100) : '');
+    n = Math.round(n);
+    if (!n) return 'Zero';
+    let out = '';
+    const crore = Math.floor(n / 1e7); n %= 1e7;
+    const lakh = Math.floor(n / 1e5); n %= 1e5;
+    const thou = Math.floor(n / 1e3); n %= 1e3;
+    if (crore) out += three(crore) + ' Crore ';
+    if (lakh) out += two(lakh) + ' Lakh ';
+    if (thou) out += two(thou) + ' Thousand ';
+    if (n) out += three(n);
+    return out.trim();
+  }
+
+  function generateReport() {
+    const sel = bills.filter(b => selected.has(b.id));
+    if (!sel.length) return;
+    const total = sel.reduce((s, b) => s + (b.amount || 0), 0);
+    const dates = sel.map(b => parseDate(b.date)).filter(Boolean).sort((a, b) => a - b);
+    const from = dates[0], to = dates[dates.length - 1];
+    const today = fmtD(new Date());
+
+    document.getElementById('report').innerHTML = `
+      <h2>REIMBURSEMENT CLAIM REPORT</h2>
+      <div class="r-sub">Generated by DocExtract · ${today}</div>
+      <div class="r-meta">
+        <span><b>Period:</b> ${fmtD(from)} to ${fmtD(to)}</span>
+        <span><b>Total bills:</b> ${sel.length}</span>
+      </div>
+      <table>
+        <thead><tr>
+          <th>S.No</th><th>Bill date</th><th>Bill / Vendor</th><th>Bill No</th><th>Purpose</th><th class="num">Amount (₹)</th>
+        </tr></thead>
+        <tbody>
+          ${sel.map((b, i) => `<tr>
+            <td>${i + 1}</td>
+            <td>${esc(b.date || '—')}</td>
+            <td>${esc(b.title || b.file_name || '—')}</td>
+            <td>${esc(b.bill_no || '—')}</td>
+            <td>${esc(b.purpose || b.doc_type || '—')}</td>
+            <td class="num">${fmtAmt(b.amount)}</td>
+          </tr>`).join('')}
+          <tr class="r-total">
+            <td colspan="5">TOTAL CLAIM AMOUNT</td>
+            <td class="num">${fmtAmt(total)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="r-words"><b>Amount in words:</b> Rupees ${inWords(total)} Only</div>
+      <div class="r-sign"><span>Claimed by (Signature)</span><span>Approved by (Signature)</span></div>
+    `;
+    window.print();
+  }
+
+  load();
+</script>
+</body>
+</html>

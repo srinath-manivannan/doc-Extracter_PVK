@@ -1,0 +1,25 @@
+bin/
+uploads/*
+!uploads/.gitkeep
+*.exe
+*.test
+*.out
+.env
+
+# dependencies / runtime
+node_modules/
+*.log
+data/
+bills.json
+
+# personal test documents — never publish these
+WhatsApp*
+*.zip
+*.pdf
+tamil 1.jpeg
+Ticket 1.jpeg
+ticket.jpeg
+qr.jpeg
+QR.jpeg
+1qr.jpeg
+d40cbfdd-*.jpeg

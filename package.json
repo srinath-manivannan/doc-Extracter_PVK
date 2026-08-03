@@ -1,0 +1,23 @@
+{
+  "name": "docextract-api",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Free OCR API — PaddleOCR + Tesseract Tamil + EasyOCR + QR/barcode. Docker-based; these scripts wrap docker commands.",
+  "scripts": {
+    "build": "docker build -t docextract-api .",
+    "start": "docker rm -f docextract-api >/dev/null 2>&1; docker run -d --name docextract-api -p 8080:8080 --tmpfs /tmp/docextract-uploads:rw,size=128m,mode=1777 -v docextract-bills:/app/data docextract-api",
+    "stop": "docker rm -f docextract-api",
+    "restart": "npm run build && npm run start",
+    "logs": "docker logs -f docextract-api",
+    "health": "curl -s http://localhost:8080/health",
+    "test": "node examples/backend-example.js ../tamil.webp",
+    "loadtest": "node examples/load-test.js examples/sample-ticket.webp",
+    "loadtest:normal": "node examples/loadtest-pro.js --mode=normal",
+    "loadtest:burst": "node examples/loadtest-pro.js --mode=burst",
+    "loadtest:stress": "node examples/loadtest-pro.js --mode=stress",
+    "loadtest:k6": "docker run --rm -i --network host -v $PWD:/test grafana/k6 run -e API=http://localhost:8080 -e VUS=2 -e DURATION=3m /test/examples/k6-extract.js",
+    "loadtest:100": "docker run --rm -i --network host -v $PWD:/test grafana/k6 run -e API=http://localhost:8080 -e USERS=100 /test/examples/k6-100users.js",
+    "monitor": "bash examples/monitor.sh",
+    "loadtest:mix": "docker run --rm -i --network host -v $PWD:/test grafana/k6 run -e API=http://localhost:8080 /test/examples/k6-scenarios.js"
+  }
+}
