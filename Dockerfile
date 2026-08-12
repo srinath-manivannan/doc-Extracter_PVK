@@ -1,16 +1,3 @@
-FROM golang:1.22-bookworm AS builder
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libtesseract-dev \
-    libleptonica-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=1 GOOS=linux go build -o /docextract-api ./cmd/server
-
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -28,18 +15,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip3 install --no-cache-dir --break-system-packages \
-    easyocr \
-    opencv-python-headless \
-    numpy \
-    pyzbar
-
-RUN pip3 install --no-cache-dir --break-system-packages paddlepaddle paddleocr
+WORKDIR /app
+COPY requirements.txt .
+RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 
 RUN sed -i 's/<policy domain="coder" rights="none" pattern="PDF" \/>/<policy domain="coder" rights="read|write" pattern="PDF" \/>/g' /etc/ImageMagick-6/policy.xml 2>/dev/null || true
 
 RUN useradd -r -m -s /bin/false appuser
-WORKDIR /app
 RUN mkdir -p /tmp/docextract-uploads && chown appuser:appuser /tmp/docextract-uploads
 RUN mkdir -p /app/data && chown appuser:appuser /app/data
 RUN mkdir -p /home/appuser/.EasyOCR && chown -R appuser:appuser /home/appuser
@@ -55,14 +37,13 @@ RUN python3 -c "from paddleocr import PaddleOCR; PaddleOCR(lang='ta', \
     use_doc_orientation_classify=False, use_doc_unwarping=False, \
     use_textline_orientation=False, enable_mkldnn=False)" || true
 
-# code layers last: editing Go/scripts/static rebuilds in seconds
-COPY --from=builder --chown=appuser:appuser /docextract-api .
+# code layers last: editing Python/scripts rebuilds quickly
+COPY --chown=appuser:appuser app/ /app/app/
 COPY --chown=appuser:appuser scripts/ /app/scripts/
-COPY --chown=appuser:appuser static/ /app/static/
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
 
-ENTRYPOINT ["./docextract-api"]
+ENTRYPOINT ["python3", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

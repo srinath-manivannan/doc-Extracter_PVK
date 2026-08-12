@@ -1,0 +1,10 @@
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+python-multipart==0.0.20
+mysql-connector-python==9.4.0
+easyocr
+opencv-python-headless
+numpy
+pyzbar
+paddlepaddle
+paddleocr

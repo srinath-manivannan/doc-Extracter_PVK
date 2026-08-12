@@ -34,7 +34,7 @@ docker run -d --name docextract-api -p 8080:8080 \
 curl http://localhost:8080/health
 ```
 
-Open **http://localhost:8080** in a browser for the drag-and-drop UI.
+Open **http://localhost:8080/docs** in a browser for the interactive API docs.
 
 > The `--tmpfs` flag keeps uploads in RAM only — that's the "nothing stored" guarantee. Don't drop it.
 
@@ -178,7 +178,7 @@ Notes: OCR models load once per request, then each page takes ~10–15 s (a 13-p
 
 ### Reimbursement bills
 
-Built-in expense-claim workflow: after extracting a document, save it as a bill, then open **`/bills`** to select bills, see the tally, and generate a **printable claim report** (period, itemized table, total + amount in words, signature lines).
+Built-in expense-claim API: after extracting a document, save it as a bill and list/delete saved bills from your client app.
 
 | Endpoint | What it does |
 |---|---|
@@ -186,7 +186,18 @@ Built-in expense-claim workflow: after extracting a document, save it as a bill,
 | `GET /api/v1/bills` | list saved bills |
 | `DELETE /api/v1/bills/:id` | remove a bill |
 
-Bills persist in a Docker volume (`-v docextract-bills:/app/data`, included in `npm run start`). Override the location with the `DATA_DIR` env var.
+Bills persist in MySQL when `DB_DRIVER=mysql` is set. The app creates the database/table on startup by default:
+
+| Env var | Default |
+|---|---|
+| `DB_DRIVER` | `mysql` in Docker scripts |
+| `MYSQL_HOST` | `host.docker.internal` in Docker, `localhost` in local runs |
+| `MYSQL_PORT` | `3306` |
+| `MYSQL_USER` | `root` |
+| `MYSQL_PASSWORD` | `root@123` |
+| `MYSQL_DATABASE` | `docextract` |
+
+You can also run [`schema/mysql.sql`](schema/mysql.sql) manually in DBeaver. To use the old JSON-file fallback, unset `DB_DRIVER` or set it to anything other than `mysql`; JSON bills persist under `DATA_DIR` as `bills.json`.
 
 ### `GET /health`
 
@@ -280,9 +291,8 @@ npm run restart
 
 | Path | What it is |
 |---|---|
-| `cmd/server/` | Go entrypoint (Gin) |
-| `internal/handler/` | HTTP handlers, response shape |
-| `internal/extractor/` | engine orchestration, Python bridge |
+| `app/main.py` | Python API server (FastAPI) |
+| `app/extractor.py` | engine orchestration and PDF handling |
+| `app/store.py` | bill persistence (MySQL or JSON fallback) |
 | `scripts/easyocr_extract.py` | the OCR pipeline (engines, Tamil logic, QR) |
-| `static/index.html` | the web UI (single file) |
 | `examples/backend-example.js` | Node client |

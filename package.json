@@ -5,7 +5,7 @@
   "description": "Free OCR API — PaddleOCR + Tesseract Tamil + EasyOCR + QR/barcode. Docker-based; these scripts wrap docker commands.",
   "scripts": {
     "build": "docker build -t docextract-api .",
-    "start": "docker rm -f docextract-api >/dev/null 2>&1; docker run -d --name docextract-api -p 8080:8080 --tmpfs /tmp/docextract-uploads:rw,size=128m,mode=1777 -v docextract-bills:/app/data docextract-api",
+    "start": "docker rm -f docextract-api >/dev/null 2>&1; docker run -d --name docextract-api --network host -e DB_DRIVER=mysql -e MYSQL_HOST=127.0.0.1 -e MYSQL_PORT=3306 -e MYSQL_USER=root -e MYSQL_PASSWORD='root@123' -e MYSQL_DATABASE=docextract --tmpfs /tmp/docextract-uploads:rw,size=128m,mode=1777 -v docextract-bills:/app/data docextract-api",
     "stop": "docker rm -f docextract-api",
     "restart": "npm run build && npm run start",
     "logs": "docker logs -f docextract-api",

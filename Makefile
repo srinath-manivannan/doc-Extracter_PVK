@@ -1,10 +1,10 @@
-.PHONY: build run docker-build docker-run test clean
+.PHONY: build run docker-build docker-run docker-stop test-extract test-health clean
 
 build:
-	go build -o bin/docextract-api ./cmd/server
+	python3 -m compileall app scripts
 
 run: build
-	./bin/docextract-api
+	python3 -m app.main
 
 docker-build:
 	docker compose build
@@ -24,5 +24,5 @@ test-health:
 	curl -s http://localhost:8080/health | jq .
 
 clean:
-	rm -rf bin/
+	rm -rf app/__pycache__ scripts/__pycache__
 	docker compose down -v

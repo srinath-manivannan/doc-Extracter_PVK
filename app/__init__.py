@@ -1,0 +1,2 @@
+"""Python service for DocExtract."""
+
