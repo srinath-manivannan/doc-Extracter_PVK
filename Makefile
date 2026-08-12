@@ -7,13 +7,17 @@ run: build
 	python3 -m app.main
 
 docker-build:
-	docker compose build
+	docker build -t docextract-api .
 
 docker-run:
-	docker compose up -d
+	docker rm -f docextract-api >/dev/null 2>&1 || true
+	docker run -d --name docextract-api -p 8080:8080 \
+		--tmpfs /tmp/docextract-uploads:rw,size=512m,mode=1777 \
+		-v docextract-bills:/app/data \
+		docextract-api
 
 docker-stop:
-	docker compose down
+	docker rm -f docextract-api
 
 test-extract:
 	@echo "Testing with an image file..."
@@ -25,4 +29,4 @@ test-health:
 
 clean:
 	rm -rf app/__pycache__ scripts/__pycache__
-	docker compose down -v
+	docker rm -f docextract-api >/dev/null 2>&1 || true
