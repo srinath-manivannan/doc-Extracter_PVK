@@ -12,7 +12,7 @@ IMAGE_URI="gcr.io/${GCP_PROJECT_ID}/${IMAGE_NAME}:${COMMIT_SHA}"
 echo "Deploying ${SERVICE_NAME} to project ${GCP_PROJECT_ID} in ${REGION}"
 echo "Image: ${IMAGE_URI}"
 
-gcloud builds submit --tag "${IMAGE_URI}" .
+gcloud builds submit --tag "${IMAGE_URI}" --suppress-logs .
 
 gcloud run deploy "${SERVICE_NAME}" \
   --image "${IMAGE_URI}" \
