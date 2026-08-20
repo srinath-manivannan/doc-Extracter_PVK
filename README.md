@@ -109,6 +109,15 @@ curl -s -X POST \
     "pay_mode": null,
     "content": null
   },
+  "saved_bills": [
+    {
+      "id": "8e2f8598-8ddf-4d5a-b693-4a57f6d9a881",
+      "file_name": "ticket.jpg",
+      "page": 0,
+      "doc_type": "bus_ticket",
+      "amount": 25.00
+    }
+  ],
   "extracted_at": "2026-07-30T09:02:38Z",
   "duration_ms": 11600
 }
@@ -121,6 +130,7 @@ curl -s -X POST \
 | `engine` | which engine won: `paddleocr`, `easyocr`, `tesseract`, or `pdftotext` (text PDFs) |
 | `qr_codes` | every decoded QR/barcode: `{type, data}`. `type` is e.g. `QRCODE`, `CODE128`, `EAN13` |
 | `fields` | structured key-values parsed from the text (see below). Same shape for every document; missing values are `null` |
+| `saved_bills` | bills automatically saved from the extracted fields. For PDFs, one bill is saved for each page with fields |
 | `duration_ms` | processing time (typically 10–20 s per image) |
 
 **`fields` keys** — one common schema for tickets, tokens, bills and receipts:
@@ -178,26 +188,29 @@ Notes: OCR models load once per request, then each page takes ~10–15 s (a 13-p
 
 ### Reimbursement bills
 
-Built-in expense-claim API: after extracting a document, save it as a bill and list/delete saved bills from your client app.
+Built-in expense-claim API: `/api/v1/extract` automatically saves extracted fields as bill records. You can also list/delete saved bills, or manually create one from your client app.
 
 | Endpoint | What it does |
 |---|---|
+| `POST /api/v1/extract` | extract OCR data and automatically save bill rows from the extracted fields |
 | `POST /api/v1/bills` | save a bill: `{ "file_name", "purpose", "fields": {…} }` |
 | `GET /api/v1/bills` | list saved bills |
 | `DELETE /api/v1/bills/:id` | remove a bill |
 
-Bills persist in MySQL when `DB_DRIVER=mysql` is set. The app creates the database/table on startup by default:
+Bills persist in PostgreSQL when `DB_DRIVER=postgres` is set. The app creates the `bills` table on startup by default, but the database itself must already exist.
 
 | Env var | Default |
 |---|---|
-| `DB_DRIVER` | `mysql` in Docker scripts |
-| `MYSQL_HOST` | `host.docker.internal` in Docker, `localhost` in local runs |
-| `MYSQL_PORT` | `3306` |
-| `MYSQL_USER` | `root` |
-| `MYSQL_PASSWORD` | `root@123` |
-| `MYSQL_DATABASE` | `docextract` |
+| `DB_DRIVER` | `postgres` in Docker `.env` |
+| `POSTGRES_HOST` | `localhost` |
+| `POSTGRES_PORT` | `5432` |
+| `POSTGRES_USER` | `postgres` |
+| `POSTGRES_PASSWORD` | empty |
+| `POSTGRES_DATABASE` | `docextract` |
+| `POSTGRES_DSN` | optional full PostgreSQL URL |
+| `DATABASE_URL` | optional full PostgreSQL URL |
 
-You can also run [`schema/mysql.sql`](schema/mysql.sql) manually in DBeaver. To use the old JSON-file fallback, unset `DB_DRIVER` or set it to anything other than `mysql`; JSON bills persist under `DATA_DIR` as `bills.json`.
+Docker scripts read these values from `.env` via `--env-file .env`. You can also run [`schema/postgres.sql`](schema/postgres.sql) manually in DBeaver. To use the JSON-file fallback, unset `DB_DRIVER` and DSN env vars; JSON bills persist under `DATA_DIR` as `bills.json`.
 
 ### `GET /health`
 
@@ -269,7 +282,7 @@ curl -s -H "X-API-Key: my-secret-key" -F "file=@doc.jpg" http://localhost:8080/a
 ## How it works (short version)
 
 1. **PaddleOCR** (PP-OCRv5) reads the whole image — best-in-class detection, near-perfect English/numbers.
-2. Blocks it can't read confidently are usually **Tamil script** — only those regions are re-OCRed with **Tesseract Tamil**, then corrected against a Tamil lexicon (`TAMIL_LEXICON` in [`scripts/easyocr_extract.py`](scripts/easyocr_extract.py) — add your domain's words there to improve accuracy).
+2. Accepted OCR text from PaddleOCR, Tesseract, and EasyOCR passes through shared Tamil lexicon cleanup from [`scripts/tamil_lexicon.py`](scripts/tamil_lexicon.py), backed by [`scripts/lexicons/tamil_receipts.txt`](scripts/lexicons/tamil_receipts.txt) — add your domain's words there to improve accuracy.
 3. If Paddle fails entirely, **EasyOCR** takes over; raw Tesseract is the last resort.
 4. **pyzbar + OpenCV** scan for QR/barcodes at multiple scales, with descreen passes for photocopied/halftone prints.
 5. Lines are reassembled top-to-bottom, words left-to-right, column gaps preserved as spacing.
@@ -293,6 +306,6 @@ npm run restart
 |---|---|
 | `app/main.py` | Python API server (FastAPI) |
 | `app/extractor.py` | engine orchestration and PDF handling |
-| `app/store.py` | bill persistence (MySQL or JSON fallback) |
+| `app/store.py` | bill persistence (PostgreSQL or JSON fallback) |
 | `scripts/easyocr_extract.py` | the OCR pipeline (engines, Tamil logic, QR) |
 | `examples/backend-example.js` | Node client |
