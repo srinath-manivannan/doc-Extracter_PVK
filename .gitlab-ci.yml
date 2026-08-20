@@ -11,7 +11,7 @@ linting:
   script:
     - python -m compileall app scripts
   only:
-    - dev
+    - develop
     - develop
     - doc_deployment
     - stage
@@ -28,7 +28,7 @@ snyk_security:
     - snyk test --severity-threshold=low
     - snyk code test --severity-threshold=low
   only:
-    - dev
+    - develop
     - stage
     - main
 
@@ -52,6 +52,6 @@ gcp-deploy:
     - bash ./script/deploy-gcp.sh
 
   only:
-    - dev
+    - develop
     - stage
     - main

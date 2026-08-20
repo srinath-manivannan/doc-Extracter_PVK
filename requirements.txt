@@ -1,7 +1,7 @@
 fastapi==0.116.1
 uvicorn[standard]==0.35.0
 python-multipart==0.0.20
-mysql-connector-python==9.4.0
+psycopg[binary]==3.2.9
 easyocr==1.7.2
 opencv-python-headless==5.0.0.93
 numpy==2.3.5

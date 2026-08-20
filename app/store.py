@@ -2,16 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
-
-
-MYSQL_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 class BillStore:
@@ -22,13 +17,13 @@ class BillStore:
         self.lock = threading.Lock()
         self.db = None
 
-        if os.getenv("DB_DRIVER", "").lower() == "mysql" or os.getenv("MYSQL_DSN"):
-            self.db = self._connect_mysql()
-            self._ensure_mysql_schema()
+        if _should_use_postgres():
+            self.db = self._connect_postgres()
+            self._ensure_postgres_schema()
 
     def list(self) -> list[dict[str, Any]]:
         if self.db is not None:
-            return self._list_mysql()
+            return self._list_postgres()
         with self.lock:
             bills = self._load()
         return sorted(bills, key=lambda b: b.get("created_at", ""), reverse=True)
@@ -38,7 +33,7 @@ class BillStore:
         bill.setdefault("created_at", _now_iso())
         bill.setdefault("fields", {})
         if self.db is not None:
-            self._add_mysql(bill)
+            self._add_postgres(bill)
             return
         with self.lock:
             bills = self._load()
@@ -47,7 +42,7 @@ class BillStore:
 
     def delete(self, bill_id: str) -> bool:
         if self.db is not None:
-            return self._delete_mysql(bill_id)
+            return self._delete_postgres(bill_id)
         with self.lock:
             bills = self._load()
             kept = [b for b in bills if b.get("id") != bill_id]
@@ -68,61 +63,54 @@ class BillStore:
             json.dump(bills, fh, ensure_ascii=False, indent=2)
         tmp.replace(self.path)
 
-    def _connect_mysql(self):
-        import mysql.connector
+    def _connect_postgres(self):
+        import psycopg
 
-        dsn = os.getenv("MYSQL_DSN")
+        dsn = _postgres_dsn()
         if dsn:
-            base_config, database = _parse_mysql_dsn(dsn)
-        else:
-            database = _env("MYSQL_DATABASE", "docextract")
-            base_config = {
-                "host": _env("MYSQL_HOST", "localhost"),
-                "port": int(_env("MYSQL_PORT", "3306")),
-                "user": _env("MYSQL_USER", "root"),
-                "password": os.getenv("MYSQL_PASSWORD", ""),
-                "charset": "utf8mb4",
-                "use_unicode": True,
-            }
-        if not MYSQL_IDENT_RE.match(database):
-            raise RuntimeError(f"invalid mysql database name {database!r}")
+            return psycopg.connect(dsn)
 
-        server = mysql.connector.connect(**base_config)
-        cursor = server.cursor()
-        cursor.execute(
-            f"CREATE DATABASE IF NOT EXISTS `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-        )
-        cursor.close()
-        server.close()
-        return mysql.connector.connect(**base_config, database=database)
+        config: dict[str, Any] = {
+            "host": _env("POSTGRES_HOST", "localhost"),
+            "port": int(_env("POSTGRES_PORT", "5432")),
+            "user": _env("POSTGRES_USER", "postgres"),
+            "password": os.getenv("POSTGRES_PASSWORD", ""),
+            "dbname": _env("POSTGRES_DATABASE", "docextract"),
+        }
+        sslmode = os.getenv("POSTGRES_SSLMODE", "").strip()
+        if sslmode:
+            config["sslmode"] = sslmode
+        return psycopg.connect(**config)
 
-    def _ensure_mysql_schema(self) -> None:
+    def _ensure_postgres_schema(self) -> None:
         cursor = self.db.cursor()
         cursor.execute(
             """
 CREATE TABLE IF NOT EXISTS bills (
   id VARCHAR(36) PRIMARY KEY,
-  created_at DATETIME(6) NOT NULL,
+  created_at TIMESTAMP(6) NOT NULL,
   file_name VARCHAR(512) NOT NULL,
-  page INT NOT NULL DEFAULT 0,
+  page INTEGER NOT NULL DEFAULT 0,
   purpose VARCHAR(512) NOT NULL,
   doc_type VARCHAR(128) NOT NULL,
   title VARCHAR(512) NOT NULL,
   bill_no VARCHAR(128) NOT NULL,
   bill_date VARCHAR(32) NOT NULL,
-  amount DECIMAL(12,2) NOT NULL DEFAULT 0,
-  fields JSON NULL,
-  INDEX idx_bills_created_at (created_at),
-  INDEX idx_bills_page (page),
-  INDEX idx_bills_bill_no (bill_no)
-) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  fields JSONB NULL
+)
 """
         )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bills_created_at ON bills (created_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bills_page ON bills (page)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bills_bill_no ON bills (bill_no)")
         self.db.commit()
         cursor.close()
 
-    def _list_mysql(self) -> list[dict[str, Any]]:
-        cursor = self.db.cursor(dictionary=True)
+    def _list_postgres(self) -> list[dict[str, Any]]:
+        from psycopg.rows import dict_row
+
+        cursor = self.db.cursor(row_factory=dict_row)
         cursor.execute(
             """
 SELECT id, created_at, file_name, page, purpose, doc_type, title, bill_no, bill_date, amount, fields
@@ -149,13 +137,15 @@ ORDER BY created_at DESC
                     "bill_no": row["bill_no"],
                     "date": row["bill_date"],
                     "amount": float(row["amount"] or 0),
-                    "fields": json.loads(row["fields"] or "{}"),
+                    "fields": _json_fields(row["fields"]),
                 }
             )
         cursor.close()
         return bills
 
-    def _add_mysql(self, bill: dict[str, Any]) -> None:
+    def _add_postgres(self, bill: dict[str, Any]) -> None:
+        from psycopg.types.json import Jsonb
+
         cursor = self.db.cursor()
         cursor.execute(
             """
@@ -173,13 +163,13 @@ VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 bill.get("bill_no", ""),
                 bill.get("date", ""),
                 float(bill.get("amount") or 0),
-                json.dumps(bill.get("fields") or {}, ensure_ascii=False),
+                Jsonb(bill.get("fields") or {}),
             ),
         )
         self.db.commit()
         cursor.close()
 
-    def _delete_mysql(self, bill_id: str) -> bool:
+    def _delete_postgres(self, bill_id: str) -> bool:
         cursor = self.db.cursor()
         cursor.execute("DELETE FROM bills WHERE id = %s", (bill_id,))
         self.db.commit()
@@ -237,42 +227,25 @@ def _env(key: str, default: str) -> str:
     return value or default
 
 
-def _parse_mysql_dsn(dsn: str) -> tuple[dict[str, Any], str]:
-    if dsn.startswith("mysql://"):
-        parsed = urlparse(dsn)
-        database = parsed.path.lstrip("/")
-        return (
-            {
-                "host": parsed.hostname or "localhost",
-                "port": parsed.port or 3306,
-                "user": unquote(parsed.username or "root"),
-                "password": unquote(parsed.password or ""),
-                "charset": "utf8mb4",
-                "use_unicode": True,
-            },
-            database,
-        )
+def _should_use_postgres() -> bool:
+    db_driver = os.getenv("DB_DRIVER", "").strip().lower()
+    return db_driver in {"postgres", "postgresql"} or bool(_postgres_dsn())
 
-    # Legacy DSN: user:pass@tcp(host:port)/database?parseTime=true
-    match = re.match(
-        r"(?P<user>[^:@/]+)(?::(?P<password>[^@]*))?@(?:tcp\((?P<hostport>[^)]*)\)|[^/]*)/(?P<database>[^?]+)",
-        dsn,
-    )
-    if not match:
-        raise RuntimeError("invalid MYSQL_DSN")
-    hostport = match.group("hostport") or "localhost:3306"
-    if ":" in hostport:
-        host, port = hostport.rsplit(":", 1)
-    else:
-        host, port = hostport, "3306"
-    return (
-        {
-            "host": host or "localhost",
-            "port": int(port or "3306"),
-            "user": match.group("user") or "root",
-            "password": match.group("password") or "",
-            "charset": "utf8mb4",
-            "use_unicode": True,
-        },
-        match.group("database"),
-    )
+
+def _postgres_dsn() -> str:
+    dsn = os.getenv("POSTGRES_DSN", "").strip() or os.getenv("DATABASE_URL", "").strip()
+    if dsn.startswith("postgres://"):
+        return "postgresql://" + dsn.removeprefix("postgres://")
+    return dsn if dsn.startswith("postgresql://") else ""
+
+
+def _json_fields(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value or "{}")
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}

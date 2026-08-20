@@ -185,6 +185,7 @@ async def extract(request: Request, file: UploadFile = File(...)) -> Response:
         try:
             if suffix == ".pdf":
                 pdf = await asyncio.to_thread(extract_from_pdf, str(tmp_path), str(UPLOAD_DIR))
+                saved_bills = _save_extracted_bills(file.filename or "", "", pdf.fields, pdf.page_results)
                 payload = {
                     "request_id": request_id(request),
                     "status": "success",
@@ -198,11 +199,13 @@ async def extract(request: Request, file: UploadFile = File(...)) -> Response:
                     "qr_codes": pdf.qr_codes,
                     "fields": pdf.fields,
                     "pages_data": pdf.page_results,
+                    "saved_bills": saved_bills,
                     "extracted_at": _now_iso(),
                     "duration_ms": int((time.time() - start) * 1000),
                 }
             else:
                 out = await asyncio.to_thread(extract_from_image, str(tmp_path))
+                saved_bills = _save_extracted_bills(file.filename or "", "", out.fields, [])
                 payload = {
                     "request_id": request_id(request),
                     "status": "success",
@@ -215,6 +218,7 @@ async def extract(request: Request, file: UploadFile = File(...)) -> Response:
                     "engine": out.engine,
                     "qr_codes": out.qr_codes,
                     "fields": out.fields,
+                    "saved_bills": saved_bills,
                     "extracted_at": _now_iso(),
                     "duration_ms": int((time.time() - start) * 1000),
                 }
@@ -314,6 +318,31 @@ def _store() -> BillStore:
     if STORE is None:
         raise RuntimeError("store has not been initialized")
     return STORE
+
+
+def _save_extracted_bills(
+    file_name: str,
+    purpose: str,
+    fields: dict[str, Any],
+    pages_data: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    saved: list[dict[str, Any]] = []
+    if pages_data:
+        for page in pages_data:
+            if not isinstance(page, dict) or page.get("error"):
+                continue
+            page_fields = page.get("fields")
+            if not isinstance(page_fields, dict):
+                continue
+            bill = bill_from_fields(file_name, purpose, int(page.get("page") or 0), page_fields)
+            _store().add(bill)
+            saved.append(bill)
+        return saved
+
+    bill = bill_from_fields(file_name, purpose, 0, fields if isinstance(fields, dict) else {})
+    _store().add(bill)
+    saved.append(bill)
+    return saved
 
 
 async def _counter_snapshot() -> dict[str, int]:

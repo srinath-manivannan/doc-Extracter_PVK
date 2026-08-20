@@ -32,6 +32,7 @@ import re
 import cv2
 import numpy as np
 import easyocr
+from tamil_lexicon import clean_tamil, normalize_mixed_text
 
 os.dup2(stderr_fd, 2)
 os.close(devnull)
@@ -84,25 +85,6 @@ def ocr_paddle(img):
     return out
 
 
-def clean_latin(text):
-    """Paddle's ta model occasionally emits stray CJK glyphs; keep only
-    ASCII, Tamil and the rupee sign in confident blocks. Tamil words it
-    reads confidently still get lexicon correction."""
-    kept = "".join(
-        c for c in text
-        if ord(c) < 128 or 0x0B80 <= ord(c) <= 0x0BFF or c == "₹"
-    )
-    words = []
-    for w in kept.split():
-        tamil_only = "".join(c for c in w if 0x0B80 <= ord(c) <= 0x0BFF)
-        if len(tamil_only) >= 3 and len(tamil_only) >= len(w) - 1:
-            w = snap_to_lexicon(tamil_only)
-            if "்்" in w:
-                continue  # double virama: impossible in Tamil, OCR artifact
-        words.append(w)
-    return " ".join(words)
-
-
 def partition_paddle(results):
     """Split Paddle blocks into confident text vs Tamil-script candidates.
     Low-score digit-heavy blocks stay as text only when the score is not
@@ -114,7 +96,7 @@ def partition_paddle(results):
         if sum(1 for c in text if c in "+-=") >= 3:
             continue  # symbol soup from table grid lines
         if conf >= PADDLE_LOW or (conf >= 0.6 and digits > letters):
-            cleaned = clean_latin(text)
+            cleaned = normalize_mixed_text(text, keep_only_ocr_chars=True)
             if cleaned:
                 good.append((bbox, cleaned, conf))
         else:
@@ -291,6 +273,15 @@ def ocr_english(img, reader):
     if not results:
         return [], [], 0.0
 
+    normalized = []
+    for bbox, text, conf in results:
+        cleaned = normalize_mixed_text(text).strip()
+        if cleaned:
+            normalized.append((bbox, cleaned, conf))
+    results = normalized
+    if not results:
+        return [], [], 0.0
+
     good = [r for r in results if r[2] >= LOW_CONF]
     low = [r for r in results if r[2] < LOW_CONF]
     if not good:
@@ -444,85 +435,6 @@ def ocr_tamil_regions(gray, low_blocks):
 
     leftovers = [b[4] for b in boxes if id(b[4]) not in covered]
     return out, leftovers
-
-
-# common Tamil words on Indian transport/receipt documents; near-miss OCR
-# words snap to these (the free equivalent of a commercial OCR's language model)
-TAMIL_LEXICON = [
-    "மோட்டார்", "வாகன", "வாகனம்", "விதி", "விதிக்கு", "விதிக்குட்பட்டது",
-    "உட்பட்டது", "மாநகர", "மாநகர்", "மாநகரம்", "போக்குவரத்து",
-    "போக்குவரத்துக்", "போக்குவரத்துக்கு", "கழகம்", "கழகம", "சென்னை",
-    "சாதாரண", "கோடம்பாக்கம்", "கடற்கரை", "ரூபாய்", "பேருந்து", "சேவை",
-    "தேதி", "கட்டணம்", "மாற்றத்தக்கதல்ல", "கேட்கும்", "பொழுது",
-    "காண்பிக்க", "பயணச்சீட்டு", "நிலையம்", "ரயில்", "நுழைவு", "அனுமதி",
-    "இலவசம்", "மொத்தம்", "மதிப்பு", "எண்", "நாள்", "நேரம்", "இடம்",
-    "பெயர்", "முகவரி", "வண்டி", "நிறுத்தம்", "டோக்கன்", "இரு", "சக்கர",
-]
-TAMIL_LEX_SET = set(TAMIL_LEXICON)
-
-
-def edit_distance(a, b, cutoff):
-    if abs(len(a) - len(b)) > cutoff:
-        return cutoff + 1
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
-                           prev[j - 1] + (ca != cb)))
-        if min(cur) > cutoff:
-            return cutoff + 1
-        prev = cur
-    return prev[-1]
-
-
-def snap_to_lexicon(word):
-    """Correct a near-miss Tamil OCR word against the domain lexicon.
-    Exact lexicon words pass through; the tolerated error count scales
-    with length — long words (10+ chars) allow ~1 error per 3 chars,
-    which is safe against a small domain lexicon."""
-    if word in TAMIL_LEX_SET:
-        return word
-    best, best_d = word, 99
-    for lex in TAMIL_LEXICON:
-        longest = max(len(word), len(lex))
-        if longest <= 5:
-            allow = 1
-        elif longest <= 9:
-            allow = 2
-        else:
-            allow = int(longest * 0.35)
-        d = edit_distance(word, lex, allow)
-        if d <= allow and d < best_d:
-            best, best_d = lex, d
-    return best
-
-
-def clean_tamil(text):
-    words = text.split()
-    kept = []
-    for w in words:
-        w = w.strip("()[]{}|/\\.,;:!?\"'`‌‍_ ")
-        if not w:
-            continue
-        tamil_only = "".join(c for c in w if 0x0B80 <= ord(c) <= 0x0BFF)
-        tc = len(tamil_only)
-        if tc < 3:
-            continue
-        non_tamil_non_digit = sum(1 for c in w if not (0x0B80 <= ord(c) <= 0x0BFF) and not c.isdigit() and not c.isspace())
-        digits = sum(1 for c in w if c.isdigit())
-        if digits > 0 and digits >= tc:
-            continue
-        if non_tamil_non_digit > tc * 0.3:
-            continue
-        has_vowel_sign = any(0x0BBE <= ord(c) <= 0x0BCD for c in tamil_only)
-        has_consonant = any(0x0B95 <= ord(c) <= 0x0BB9 for c in tamil_only)
-        if not (has_vowel_sign and has_consonant):
-            continue
-        if len(set(tamil_only)) < 3:
-            continue
-        kept.append(snap_to_lexicon(tamil_only))
-    return " ".join(kept) if kept else ""
 
 
 def detect_codes(img):
