@@ -26,10 +26,39 @@ gcp-deploy:
   services:
     - docker:dind
   script:
-    - if [[ $CI_COMMIT_REF_NAME == "dev" ]]; then export GCP_PROJECT_ID=${DEV_PROJECT_ID}; export GCP_SERVICE_KEY=${DEV_SERVICE_KEY}; export STORAGE_SERVICE_KEY=${DEV_STORAGE_SERVICE_KEY}; elif [[ $CI_COMMIT_REF_NAME == "stage" ]]; then export GCP_PROJECT_ID=${STAGE_PROJECT_ID}; export GCP_SERVICE_KEY=${STAGE_SERVICE_KEY}; export STORAGE_SERVICE_KEY=${STAGE_STORAGE_SERVICE_KEY}; else export GCP_PROJECT_ID=${MAIN_PROJECT_ID}; export GCP_SERVICE_KEY=${MAIN_SERVICE_KEY}; export STORAGE_SERVICE_KEY=${MAIN_STORAGE_SERVICE_KEY}; fi
+    - |
+      if [[ "$CI_COMMIT_REF_NAME" == "develop" || "$CI_COMMIT_REF_NAME" == "dev" ]]; then
+        export GCP_PROJECT_ID="${DEV_PROJECT_ID}"
+        export GCP_SERVICE_KEY="${DEV_SERVICE_KEY}"
+        export STORAGE_SERVICE_KEY="${DEV_STORAGE_SERVICE_KEY}"
+      elif [[ "$CI_COMMIT_REF_NAME" == "stage" ]]; then
+        export GCP_PROJECT_ID="${STAGE_PROJECT_ID}"
+        export GCP_SERVICE_KEY="${STAGE_SERVICE_KEY}"
+        export STORAGE_SERVICE_KEY="${STAGE_STORAGE_SERVICE_KEY}"
+      else
+        export GCP_PROJECT_ID="${MAIN_PROJECT_ID}"
+        export GCP_SERVICE_KEY="${MAIN_SERVICE_KEY}"
+        export STORAGE_SERVICE_KEY="${MAIN_STORAGE_SERVICE_KEY}"
+      fi
+    - |
+      write_secret_file() {
+        local secret_value="$1"
+        local output_file="$2"
+
+        if [[ -z "$secret_value" ]]; then
+          echo "Missing secret value for ${output_file}"
+          exit 1
+        fi
+
+        if [[ -f "$secret_value" ]]; then
+          cp "$secret_value" "$output_file"
+        else
+          printf '%s' "$secret_value" > "$output_file"
+        fi
+      }
     - export NAME="${NAME}"
-    - echo "$STORAGE_SERVICE_KEY" > service_key.json
-    - echo "$GCP_SERVICE_KEY" > gcloud-service-key.json # Google Cloud service accounts
+    - write_secret_file "$STORAGE_SERVICE_KEY" service_key.json
+    - write_secret_file "$GCP_SERVICE_KEY" gcloud-service-key.json
     - gcloud auth activate-service-account --key-file gcloud-service-key.json
     - gcloud config set project $GCP_PROJECT_ID
     - bash ./script/deploy-gcp.sh
