@@ -1,35 +1,206 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/bash
+set -e
 
-: "${GCP_PROJECT_ID:?Missing GCP_PROJECT_ID}"
+echo "🔧 Initializing deployment script..."
+echo "📍 Branch: $CI_COMMIT_REF_NAME"
 
-SERVICE_NAME="${NAME:-${SERVICE_NAME:-docextract-api}}"
-REGION="${GCP_REGION:-${REGION:-asia-south1}}"
-IMAGE_NAME="${IMAGE_NAME:-${SERVICE_NAME}}"
-COMMIT_SHA="${CI_COMMIT_SHORT_SHA:-latest}"
-IMAGE_URI="gcr.io/${GCP_PROJECT_ID}/${IMAGE_NAME}:${COMMIT_SHA}"
+DEPLOY_BRANCH="$CI_COMMIT_REF_NAME"
+if [[ "$DEPLOY_BRANCH" == "develop" ]]; then
+    DEPLOY_BRANCH="dev"
+fi
 
-echo "Deploying ${SERVICE_NAME} to project ${GCP_PROJECT_ID} in ${REGION}"
-echo "Image: ${IMAGE_URI}"
+NAME="${NAME:-docextract-api}"
+PORT="${PORT:-8080}"
+BRANCH_NAME="$DEPLOY_BRANCH"
 
-BUILD_ID="$(gcloud builds submit --tag "${IMAGE_URI}" --async --format='value(id)' .)"
+# We'll set PROJECT after auth to be safe, or use the env var from GitLab if available
+# Set PROJECT based on branch-specific GitLab variables
+if [[ $DEPLOY_BRANCH  == "dev" ]]; then
+    PROJECT="${DEV_PROJECT_ID}"
+elif [[ $DEPLOY_BRANCH  == "stage" ]]; then
+    PROJECT="${STAGE_PROJECT_ID}"
+elif [[ $DEPLOY_BRANCH  == "main" ]]; then
+    PROJECT="${MAIN_PROJECT_ID}"
+else
+    PROJECT="${GCP_PROJECT_ID}"
+fi
+if [[ $DEPLOY_BRANCH  == "dev" ]]; then
+cat << EOF > .env
+NAME="${NAME}"
+POORVIKA_HR_API_KEY="${POORVIKA_HR_API_KEY}"
+POORVIKA_SALES_API_AUTH_KEY="${POORVIKA_SALES_API_AUTH_KEY}"
+POORVIKA_API_URL_DEV="${POORVIKA_API_URL_DEV}"
+POORVIKA_API_KEY_DEV="${POORVIKA_API_KEY_DEV}"
+SSO_PASSWORD="${SSO_PASSWORD}"
+SN_AUDIT_SECURE_TOKEN="${SN_AUDIT_SECURE_TOKEN}"
+POORVIKA_STAFF_DESIGNATIONS_TOKEN="${POORVIKA_STAFF_DESIGNATIONS_TOKEN}"
+BRANCH_NAME="dev"
+PORT=8080
+DEFAULT_STORE_PASSWORD="${DEFAULT_STORE_PASSWORD}"
+JWT_SECRET_KEY="${JWT_SECRET_KEY}"
+JWT_EXPIRES_IN="${JWT_EXPIRES_IN}"
+DEV_CMD="${DEV_CMD}"
+DATABASE_URL=${DEV_DATABASE_URL}
+SERVICE_KEY="${DEV_SERVICE_KEY}"
+STORAGE_BUCKET_NAME="${DEV_STORAGE_BUCKET_NAME}"
+BUCKET_KEY="${DEV_STORAGE_SERVICE_KEY}"
+GCP_PROJECT_ID="${DEV_PROJECT_ID}"
+GCP_SERVICE_KEY_PATH="/app/gcloud-service-key.json"
+REDIS_HOST="${DEV_REDIS_HOST}"
+REDIS_PASSWORD="${DEV_REDIS_PASSWORD}"
+TOKEN="${TOKEN}"
+INFOBIP_COMMON_KEY="${INFOBIP_COMMON_KEY}"
+CORP_KEYCLOAK_REALM="${CORP_KEYCLOAK_REALM}"
+CORP_KEYCLOAK_HOST="${CORP_KEYCLOAK_HOST}"
+CORP_KEYCLOAK_CLIENT_ID="${CORP_KEYCLOAK_CLIENT_ID}"
+CORP_KEYCLOAK_CLIENT_SECRET="${CORP_KEYCLOAK_CLIENT_SECRET}"
+STORE_KEYCLOAK_REALM="${STORE_KEYCLOAK_REALM}"
+STORE_KEYCLOAK_HOST="${STORE_KEYCLOAK_HOST}"
+STORE_KEYCLOAK_CLIENT_ID="${STORE_KEYCLOAK_CLIENT_ID}"
+STORE_KEYCLOAK_CLIENT_SECRET="${STORE_KEYCLOAK_CLIENT_SECRET}"
+HR_MATRIX_ATTENDANCE_KEY="${DEV_HR_MATRIX_ATTENDANCE_KEY}"
+HR_MATRIX_ATTENDANCE_URL="${DEV_HR_MATRIX_ATTENDANCE_URL}"
+EOF
+fi
 
-if [[ -z "${BUILD_ID}" ]]; then
-  echo "Cloud Build was not created"
+if [[ $DEPLOY_BRANCH  == "stage" ]]; then
+cat << EOF > .env
+NAME="${NAME}"
+POORVIKA_HR_API_KEY="${POORVIKA_HR_API_KEY}"
+POORVIKA_SALES_API_AUTH_KEY="${POORVIKA_SALES_API_AUTH_KEY}"
+POORVIKA_API_URL_STAGE="${POORVIKA_API_URL_STAGE}"
+POORVIKA_API_KEY_STAGE="${POORVIKA_API_KEY_STAGE}"
+SSO_PASSWORD="${SSO_PASSWORD}"
+SN_AUDIT_SECURE_TOKEN="${SN_AUDIT_SECURE_TOKEN}"
+POORVIKA_STAFF_DESIGNATIONS_TOKEN="${POORVIKA_STAFF_DESIGNATIONS_TOKEN}"
+BRANCH_NAME="stage"
+PORT=8080
+DEFAULT_STORE_PASSWORD="${DEFAULT_STORE_PASSWORD}"
+JWT_SECRET_KEY="${JWT_SECRET_KEY}"
+JWT_EXPIRES_IN="${JWT_EXPIRES_IN}"
+DEV_CMD="${DEV_CMD}"
+DATABASE_URL=${STAGE_DATABASE_URL}
+SERVICE_KEY="${STAGE_SERVICE_KEY}"
+STORAGE_BUCKET_NAME="${STAGE_STORAGE_BUCKET_NAME}"
+BUCKET_KEY="${STAGE_STORAGE_SERVICE_KEY}"
+GCP_PROJECT_ID="${STAGE_PROJECT_ID}"
+GCP_SERVICE_KEY_PATH="/app/gcloud-service-key.json"
+REDIS_HOST="${STAGE_REDIS_HOST}"
+REDIS_PASSWORD="${STAGE_REDIS_PASSWORD}"
+TOKEN="${TOKEN}"
+INFOBIP_COMMON_KEY="${INFOBIP_COMMON_KEY}"
+CORP_KEYCLOAK_REALM="${CORP_KEYCLOAK_REALM}"
+CORP_KEYCLOAK_HOST="${CORP_KEYCLOAK_HOST}"
+CORP_KEYCLOAK_CLIENT_ID="${CORP_KEYCLOAK_CLIENT_ID}"
+CORP_KEYCLOAK_CLIENT_SECRET="${CORP_KEYCLOAK_CLIENT_SECRET}"
+STORE_KEYCLOAK_REALM="${STORE_KEYCLOAK_REALM}"
+STORE_KEYCLOAK_HOST="${STORE_KEYCLOAK_HOST}"
+STORE_KEYCLOAK_CLIENT_ID="${STORE_KEYCLOAK_CLIENT_ID}"
+STORE_KEYCLOAK_CLIENT_SECRET="${STORE_KEYCLOAK_CLIENT_SECRET}"
+HR_MATRIX_ATTENDANCE_KEY="${STAGE_HR_MATRIX_ATTENDANCE_KEY}"
+HR_MATRIX_ATTENDANCE_URL="${STAGE_HR_MATRIX_ATTENDANCE_URL}"
+EOF
+fi
+
+if [[ $DEPLOY_BRANCH  == "main" ]]; then
+cat << EOF > .env
+NAME="${NAME}"
+POORVIKA_HR_API_KEY="${POORVIKA_HR_API_KEY}"
+POORVIKA_SALES_API_AUTH_KEY="${POORVIKA_SALES_API_AUTH_KEY}"
+POORVIKA_API_URL_PROD="${POORVIKA_API_URL_PROD}"
+POORVIKA_API_KEY_PROD="${POORVIKA_API_KEY_PROD}"
+SSO_PASSWORD="${SSO_PASSWORD}"
+SN_AUDIT_SECURE_TOKEN="${SN_AUDIT_SECURE_TOKEN}"
+POORVIKA_STAFF_DESIGNATIONS_TOKEN="${POORVIKA_STAFF_DESIGNATIONS_TOKEN}"
+BRANCH_NAME="main"
+PORT=8080
+DEFAULT_STORE_PASSWORD="${DEFAULT_STORE_PASSWORD}"
+JWT_SECRET_KEY="${JWT_SECRET_KEY}"
+JWT_EXPIRES_IN="${JWT_EXPIRES_IN}"
+DEV_CMD="${DEV_CMD}"
+DATABASE_URL=${MAIN_DATABASE_URL}
+SERVICE_KEY="${MAIN_SERVICE_KEY}"
+STORAGE_BUCKET_NAME="${MAIN_STORAGE_BUCKET_NAME}"
+BUCKET_KEY="${MAIN_STORAGE_SERVICE_KEY}"
+GCP_PROJECT_ID="${MAIN_PROJECT_ID}"
+GCP_SERVICE_KEY_PATH="/app/gcloud-service-key.json"
+REDIS_HOST="${MAIN_REDIS_HOST}"
+REDIS_PASSWORD="${MAIN_REDIS_PASSWORD}"
+TOKEN="${TOKEN}"
+INFOBIP_COMMON_KEY="${INFOBIP_COMMON_KEY}"
+CORP_KEYCLOAK_REALM="${CORP_KEYCLOAK_REALM}"
+CORP_KEYCLOAK_HOST="${CORP_KEYCLOAK_HOST}"
+CORP_KEYCLOAK_CLIENT_ID="${CORP_KEYCLOAK_CLIENT_ID}"
+CORP_KEYCLOAK_CLIENT_SECRET="${CORP_KEYCLOAK_CLIENT_SECRET}"
+STORE_KEYCLOAK_REALM="${STORE_KEYCLOAK_REALM}"
+STORE_KEYCLOAK_HOST="${STORE_KEYCLOAK_HOST}"
+STORE_KEYCLOAK_CLIENT_ID="${STORE_KEYCLOAK_CLIENT_ID}"
+STORE_KEYCLOAK_CLIENT_SECRET="${STORE_KEYCLOAK_CLIENT_SECRET}"
+HR_MATRIX_ATTENDANCE_KEY="${MAIN_HR_MATRIX_ATTENDANCE_KEY}"
+HR_MATRIX_ATTENDANCE_URL="${MAIN_HR_MATRIX_ATTENDANCE_URL}"
+EOF
+fi
+
+if [[ $DEPLOY_BRANCH  == "dev" ]]; then
+    printf '%s' "$GCP_SERVICE_KEY" > gcloud-service-key.json
+    gcloud auth activate-service-account --key-file gcloud-service-key.json
+elif [[ $DEPLOY_BRANCH  == "stage" ]]; then
+    printf '%s' "$GCP_SERVICE_KEY" > gcloud-service-key.json
+    gcloud auth activate-service-account --key-file gcloud-service-key.json
+elif [[ $DEPLOY_BRANCH  == "main" ]]; then
+    printf '%s' "$GCP_SERVICE_KEY" > gcloud-service-key.json
+    gcloud auth activate-service-account --key-file gcloud-service-key.json
+fi
+
+# Ensure PROJECT is set correctly after auth if not already provided by CI
+if [[ -z "$PROJECT" ]]; then
+    PROJECT=$(gcloud config get-value project)
+fi
+
+echo "🎯 Targeted GCP Project: $PROJECT"
+
+if [[ -z "$PROJECT" ]]; then
+    echo "❌ ERROR: GCP Project ID could not be determined. Exiting."
+    exit 1
+fi
+
+IMAGE="asia-south1-docker.pkg.dev/$PROJECT/int-audit-artifact-repo/$NAME"
+echo "📦 Image Name: $IMAGE"
+
+
+# Ensure .env was created and is not empty
+if [ ! -s .env ]; then
+  echo "❌ ERROR: .env file is missing or empty. Something went wrong during generation."
   exit 1
 fi
 
-echo "Cloud Build ID: ${BUILD_ID}"
-while true; do
-  BUILD_STATUS="$(gcloud builds describe "${BUILD_ID}" --format='value(status)')"
-  echo "Cloud Build status: ${BUILD_STATUS}"
+echo "
+steps:
+- name: 'gcr.io/cloud-builders/docker'
+  args: ['build', '-t', '$IMAGE', '.', '--build-arg', 'PORT=$PORT' ,'--build-arg','NAME=$NAME','--build-arg', 'JWT_SECRET_KEY=$JWT_SECRET_KEY','--build-arg','DATABASE_URL=$DATABASE_URL','--build-arg', 'BRANCH_NAME=$BRANCH_NAME']
+- name: 'gcr.io/cloud-builders/docker'
+  args: ['push', '$IMAGE']
+" > /tmp/cloudbuild-shared-stage.yaml
 
-  case "${BUILD_STATUS}" in
+echo "🚀 Starting Cloud Build submission..."
+BUILD_ID="$(gcloud builds submit --config /tmp/cloudbuild-shared-stage.yaml --timeout=1800s --async --format='value(id)')"
+
+if [[ -z "$BUILD_ID" ]]; then
+  echo "❌ ERROR: Cloud Build was not created."
+  exit 1
+fi
+
+echo "Cloud Build ID: $BUILD_ID"
+while true; do
+  BUILD_STATUS="$(gcloud builds describe "$BUILD_ID" --format='value(status)')"
+  echo "Cloud Build status: $BUILD_STATUS"
+
+  case "$BUILD_STATUS" in
     SUCCESS)
       break
       ;;
     FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
-      echo "Cloud Build failed with status: ${BUILD_STATUS}"
+      echo "❌ ERROR: Cloud Build failed with status: $BUILD_STATUS"
       exit 1
       ;;
   esac
@@ -37,10 +208,14 @@ while true; do
   sleep 15
 done
 
-gcloud run deploy "${SERVICE_NAME}" \
-  --image "${IMAGE_URI}" \
-  --region "${REGION}" \
-  --platform managed \
-  --port 8080 \
+rm /tmp/cloudbuild-shared-stage.yaml
+
+echo "🛳️ Deploying to Cloud Run service: $NAME"
+gcloud run deploy "$NAME" \
+  --project "${PROJECT}" \
   --allow-unauthenticated \
-  --quiet
+  --platform=managed \
+  --image "$IMAGE" \
+  --region=asia-south1
+
+echo "✅ Deployment process completed!"
