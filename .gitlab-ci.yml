@@ -55,8 +55,16 @@ gcp-deploy:
       }
     - export NAME="${NAME}"
     - write_secret_file "$GCP_SERVICE_KEY" gcloud-service-key.json
+    - |
+      if [[ -z "$GCP_PROJECT_ID" ]]; then
+        export GCP_PROJECT_ID="$(python3 -c 'import json; print(json.load(open("gcloud-service-key.json")).get("project_id", ""))')"
+      fi
+      if [[ -z "$GCP_PROJECT_ID" ]]; then
+        echo "Missing GCP project ID. Set DEV_PROJECT_ID/STAGE_PROJECT_ID/MAIN_PROJECT_ID or include project_id in the service account JSON."
+        exit 1
+      fi
     - gcloud auth activate-service-account --key-file gcloud-service-key.json
-    - gcloud config set project $GCP_PROJECT_ID
+    - gcloud config set project "$GCP_PROJECT_ID"
     - bash ./script/deploy-gcp.sh
 
   only:
