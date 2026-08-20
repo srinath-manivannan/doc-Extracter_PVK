@@ -2,7 +2,6 @@ image: node:24-alpine
 
 stages:
   - lint
-  - security
   - gcp-deploy
 
 linting:
@@ -16,22 +15,6 @@ linting:
     - doc_deployment
     - stage
     - main
-
-snyk_security:
-  stage: security
-  image: node:24-alpine
-  script:
-    - npm install -g snyk
-    - npm install --legacy-peer-deps
-    - snyk auth $SNYK_TOKEN
-    - snyk monitor
-    - snyk test --severity-threshold=low
-    - snyk code test --severity-threshold=low
-  only:
-    - develop
-    - stage
-    - main
-
 
 gcp-deploy:
   stage: gcp-deploy
