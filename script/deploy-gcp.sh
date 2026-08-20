@@ -12,7 +12,30 @@ IMAGE_URI="gcr.io/${GCP_PROJECT_ID}/${IMAGE_NAME}:${COMMIT_SHA}"
 echo "Deploying ${SERVICE_NAME} to project ${GCP_PROJECT_ID} in ${REGION}"
 echo "Image: ${IMAGE_URI}"
 
-gcloud builds submit --tag "${IMAGE_URI}" --suppress-logs .
+BUILD_ID="$(gcloud builds submit --tag "${IMAGE_URI}" --async --format='value(id)' .)"
+
+if [[ -z "${BUILD_ID}" ]]; then
+  echo "Cloud Build was not created"
+  exit 1
+fi
+
+echo "Cloud Build ID: ${BUILD_ID}"
+while true; do
+  BUILD_STATUS="$(gcloud builds describe "${BUILD_ID}" --format='value(status)')"
+  echo "Cloud Build status: ${BUILD_STATUS}"
+
+  case "${BUILD_STATUS}" in
+    SUCCESS)
+      break
+      ;;
+    FAILURE|INTERNAL_ERROR|TIMEOUT|CANCELLED|EXPIRED)
+      echo "Cloud Build failed with status: ${BUILD_STATUS}"
+      exit 1
+      ;;
+  esac
+
+  sleep 15
+done
 
 gcloud run deploy "${SERVICE_NAME}" \
   --image "${IMAGE_URI}" \
