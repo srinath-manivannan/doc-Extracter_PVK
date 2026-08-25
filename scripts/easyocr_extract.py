@@ -14,9 +14,13 @@ Smart OCR pipeline:
 """
 import os
 import sys
+import time
+import tempfile
+import threading
 import warnings
 import logging
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 os.environ["PYTHONWARNINGS"] = "ignore"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
@@ -31,7 +35,6 @@ import json
 import re
 import cv2
 import numpy as np
-import easyocr
 from tamil_lexicon import clean_tamil, normalize_mixed_text
 
 os.dup2(stderr_fd, 2)
@@ -47,9 +50,37 @@ TAM_WORD_FLOOR = 10.0   # Tesseract word confidence floor inside a Tamil region
 MAX_TAMIL_REGIONS = 16  # cap re-OCR work per image
 
 
+def _env_int(name, default):
+    try:
+        value = int(os.getenv(name, str(default)))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _env_float(name, default):
+    try:
+        value = float(os.getenv(name, str(default)))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+OCR_MAX_SIDE = _env_int("OCR_MAX_SIDE", 2000)          # working resolution cap for OCR
+TAMIL_GATE_CHARS = _env_int("OCR_TAMIL_GATE_CHARS", 8) # >= this many Tamil chars => run Tamil pass
+TAMIL_GATE_RATIO = _env_float("OCR_TAMIL_GATE_RATIO", 0.02)  # or >= this Tamil/alpha ratio
+TAMIL_BUDGET_S = _env_float("OCR_TAMIL_BUDGET_S", 8.0) # wall budget for the Tamil re-OCR phase
+TAMIL_WORKERS = _env_int("OCR_TAMIL_WORKERS", 6)       # concurrent Tesseract strip processes
+QR_BUDGET_S = _env_float("OCR_QR_BUDGET_S", 5.0)       # wall budget for the QR/barcode sweep
+FORCE_TAMIL = os.getenv("OCR_FORCE_TAMIL", "") == "1"  # bypass the Tamil gate
+
+
 def get_en_reader():
     global EN_READER
     if EN_READER is None:
+        # lazy: EasyOCR is only the fallback engine and its torch import is
+        # slow — keep worker startup on the Paddle-only fast path
+        import easyocr
         EN_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
     return EN_READER
 
@@ -58,15 +89,25 @@ def get_paddle():
     global PADDLE
     if PADDLE is None:
         from paddleocr import PaddleOCR
-        PADDLE = PaddleOCR(
+        kwargs = dict(
             lang="ta",
             text_detection_model_name="PP-OCRv5_mobile_det",
             text_recognition_model_name="ta_PP-OCRv5_mobile_rec",
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
-            enable_mkldnn=False,  # oneDNN PIR path crashes on some CPUs
+            # oneDNN (mkldnn) is ~4x faster on dense documents. It needs
+            # paddlepaddle 3.0.x (pinned in requirements.txt) — the 3.3 PIR
+            # executor crashes with it. OCR_ENABLE_MKLDNN=0 disables if a
+            # CPU misbehaves.
+            enable_mkldnn=os.getenv("OCR_ENABLE_MKLDNN", "1") != "0",
         )
+        try:
+            PADDLE = PaddleOCR(cpu_threads=_env_int("OCR_CPU_THREADS", 4),
+                               text_recognition_batch_size=16,  # batch rec crops
+                               **kwargs)
+        except TypeError:
+            PADDLE = PaddleOCR(**kwargs)
     return PADDLE
 
 
@@ -293,16 +334,26 @@ def ocr_english(img, reader):
 
 def tesseract_words(img, lang, psm, timeout=8):
     """Run Tesseract with TSV output, return [(confidence, word)]."""
-    tmp = "/tmp/_tam_region.png"
-    cv2.imwrite(tmp, img)
+    # unique temp file per call — strips are OCRed concurrently
+    fd, tmp = tempfile.mkstemp(suffix=".png", prefix="_tam_region_")
+    os.close(fd)
     try:
+        cv2.imwrite(tmp, img)
         result = subprocess.run(
             ["tesseract", tmp, "stdout", "-l", lang,
              "--psm", psm, "--oem", "3", "tsv"],
             capture_output=True, text=True, timeout=timeout,
+            # strips run 4-way parallel; without this each Tesseract spawns
+            # its own OMP thread team and they thrash the cores
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
         )
     except Exception:
         return []
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     words = []
     for row in result.stdout.splitlines()[1:]:
         cols = row.split("\t")
@@ -334,7 +385,9 @@ def read_tamil_strip(strip, psm="7"):
     resized = cv2.resize(strip, (max(int(w * scale), 30), target_h),
                          interpolation=cv2.INTER_CUBIC)
 
-    denoised = cv2.fastNlMeansDenoising(resized, h=20)
+    # bilateral is an order of magnitude cheaper than fastNlMeansDenoising
+    # and preserves glyph edges just as well for Otsu binarization
+    denoised = cv2.bilateralFilter(resized, 5, 50, 50)
     _, otsu = cv2.threshold(denoised, 0, 255,
                             cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4)).apply(resized)
@@ -414,7 +467,7 @@ def ocr_tamil_regions(gray, low_blocks):
             row_members.append([b[4]])
 
     img_h, img_w = gray.shape[:2]
-    candidates = []
+    tasks = []
     for (x1, x2, y1, y2), members in zip(rows[:MAX_TAMIL_REGIONS],
                                          row_members[:MAX_TAMIL_REGIONS]):
         pad = int((y2 - y1) * 0.35) + 2
@@ -422,9 +475,29 @@ def ocr_tamil_regions(gray, low_blocks):
         cy1, cy2 = max(0, int(y1) - pad), min(img_h, int(y2) + pad)
         strip = gray[cy1:cy2, cx1:cx2]
         psm = "6" if (y2 - y1) > med_h * 1.5 else "7"
-        text, tc, maxconf, min_chars = read_tamil_strip(strip, psm)
+        tasks.append(((y1 + y2) / 2.0, strip, psm, members))
+
+    # strips are independent Tesseract subprocesses — run them in parallel
+    # under a wall-clock budget; strips missing the deadline count as empty
+    # reads and their blocks flow into leftovers, same as a weak read
+    deadline = time.monotonic() + TAMIL_BUDGET_S
+    candidates = []
+    pool = ThreadPoolExecutor(max_workers=TAMIL_WORKERS)
+    futures = [pool.submit(read_tamil_strip, strip, psm)
+               for _, strip, psm, _ in tasks]
+    for (y, _strip, _psm, members), fut in zip(tasks, futures):
+        remaining = deadline - time.monotonic()
+        try:
+            text, tc, maxconf, min_chars = fut.result(
+                timeout=max(remaining, 0.05))
+        except Exception:
+            fut.cancel()
+            text, tc, maxconf, min_chars = "", 0, 0.0, 99.0
         strong = bool(text) and tamil_accept(tc, maxconf, min_chars)
-        candidates.append(((y1 + y2) / 2.0, text, tc, strong, members))
+        candidates.append((y, text, tc, strong, members))
+    # don't wait for stragglers past the budget — each is bounded by the
+    # Tesseract timeout anyway and finishes quietly in the background
+    pool.shutdown(wait=False, cancel_futures=True)
 
     out = []
     covered = set()
@@ -437,10 +510,11 @@ def ocr_tamil_regions(gray, low_blocks):
     return out, leftovers
 
 
-def detect_codes(img):
+def detect_codes(img, deadline=None):
     """Decode QR codes and 1D barcodes. pyzbar handles both; small/degraded
     codes get extra chances: multi-scale upscaling, threshold variants, and
-    an OpenCV locate-then-zoom pass on the QR region."""
+    an OpenCV locate-then-zoom pass on the QR region. A wall-clock deadline
+    bounds the sweep (the first attempt always runs)."""
     found = []
     try:
         from pyzbar import pyzbar
@@ -449,6 +523,9 @@ def detect_codes(img):
 
     gray = to_gray(img)
     h, w = gray.shape[:2]
+
+    def out_of_time():
+        return deadline is not None and time.monotonic() > deadline
 
     def variants_for(g):
         out = [g]
@@ -478,12 +555,15 @@ def detect_codes(img):
 
     # small photos hide small codes: retry at 2x/3x. Large close-up photos of
     # printed codes need DOWNSCALING (INTER_AREA) so halftone dots fuse into
-    # solid modules.
+    # solid modules — probe the cheap downscales first, full-res later.
     if max(h, w) < 1600:
         scales = [1.0, 2.0, 3.0]
     else:
-        scales = [1.0, 0.6, 0.4, 0.28, 1.5]
+        scales = [0.6, 0.4, 1.0, 0.28, 1.5]
+    first_attempt = True
     for s in scales:
+        if not first_attempt and out_of_time():
+            break
         if s == 1.0:
             g = gray
         elif s < 1.0:
@@ -494,13 +574,25 @@ def detect_codes(img):
                            interpolation=cv2.INTER_CUBIC)
         for v in variants_for(g):
             found.extend(try_pyzbar(v))
+            first_attempt = False
+            if not found and out_of_time():
+                break
         if found:
             break
 
     if not any(c["type"] == "QRCODE" for c in found):
         try:
             detector = cv2.QRCodeDetector()
-            ok, texts, points, _ = detector.detectAndDecodeMulti(gray)
+            # locate on a bounded-size image (fast); zoom crops come from the
+            # full-res gray so degraded codes keep their pixels for decoding
+            if max(h, w) > 1600:
+                ls = 1600.0 / max(h, w)
+                locate_g = cv2.resize(gray, (max(int(w * ls), 50), max(int(h * ls), 50)),
+                                      interpolation=cv2.INTER_AREA)
+            else:
+                ls = 1.0
+                locate_g = gray
+            ok, texts, points, _ = detector.detectAndDecodeMulti(locate_g)
             if ok:
                 for t in texts:
                     if t and t.strip():
@@ -508,16 +600,23 @@ def detect_codes(img):
             # decode failed but the QR was LOCATED: zoom into the region
             if not any(c["type"] == "QRCODE" for c in found) and points is not None:
                 for quad in points:
-                    x1, y1 = quad.min(axis=0)
-                    x2, y2 = quad.max(axis=0)
+                    if out_of_time() and found:
+                        break
+                    x1, y1 = quad.min(axis=0) / ls
+                    x2, y2 = quad.max(axis=0) / ls
                     side = max(x2 - x1, y2 - y1)
                     pad = int(side * 0.15) + 4
                     crop = gray[max(0, int(y1) - pad):min(h, int(y2) + pad),
                                 max(0, int(x1) - pad):min(w, int(x2) + pad)]
                     if crop.size == 0:
                         continue
-                    big = cv2.resize(crop, None, fx=4, fy=4,
-                                     interpolation=cv2.INTER_CUBIC)
+                    # zoom, but never blow the crop past ~2400px a side
+                    f = min(4.0, 2400.0 / max(crop.shape[0], crop.shape[1]))
+                    if f > 1.1:
+                        big = cv2.resize(crop, None, fx=f, fy=f,
+                                         interpolation=cv2.INTER_CUBIC)
+                    else:
+                        big = crop
                     for v in variants_for(big):
                         found.extend(try_pyzbar(v))
                     if not found:
@@ -830,9 +929,11 @@ def extract_fields(text):
 def arbitrate_gray_zone(gray, good_blocks):
     """Blocks EasyOCR read with borderline confidence (0.2-0.35) are often
     Tamil misread as English garbage. Give each a Tamil trial; a strong
-    Tamil read replaces the garbage English."""
+    Tamil read replaces the garbage English. Trials are independent
+    Tesseract subprocesses, so they run in parallel."""
     img_h, img_w = gray.shape[:2]
     keep, moved = [], []
+    trials = []  # (block, y_center, strip)
     for block in good_blocks:
         bbox, text, conf = block
         if conf >= 0.35:
@@ -847,11 +948,22 @@ def arbitrate_gray_zone(gray, good_blocks):
         pad = int((y2 - y1) * 0.35) + 2
         strip = gray[max(0, int(y1) - pad):min(img_h, int(y2) + pad),
                      max(0, int(x1) - pad):min(img_w, int(x2) + pad)]
-        tamil, tc, maxconf, min_chars = read_tamil_strip(strip, "7")
-        if tc >= 5 and tamil_accept(tc, maxconf, min_chars):
-            moved.append(((y1 + y2) / 2.0, tamil))
-        else:
-            keep.append(block)
+        trials.append((block, (y1 + y2) / 2.0, strip))
+
+    if trials:
+        pool = ThreadPoolExecutor(max_workers=TAMIL_WORKERS)
+        futures = [pool.submit(read_tamil_strip, strip, "7")
+                   for _, _, strip in trials]
+        for (block, y, _strip), fut in zip(trials, futures):
+            try:
+                tamil, tc, maxconf, min_chars = fut.result()
+            except Exception:
+                tamil, tc, maxconf, min_chars = "", 0, 0.0, 99.0
+            if tc >= 5 and tamil_accept(tc, maxconf, min_chars):
+                moved.append((y, tamil))
+            else:
+                keep.append(block)
+        pool.shutdown(wait=False)
     return keep, moved
 
 
@@ -863,34 +975,91 @@ def looks_numeric(text):
     return sum(1 for c in text if c.isdigit()) >= 2
 
 
+def cap_resolution(img, max_side=None):
+    """Bound the working resolution for OCR. Paddle's detector downsizes
+    internally anyway; INTER_AREA keeps text crisp while cutting the cost of
+    everything that touches the pixels."""
+    max_side = max_side or OCR_MAX_SIDE
+    h, w = img.shape[:2]
+    side = max(h, w)
+    if side <= max_side:
+        return img
+    scale = max_side / side
+    return cv2.resize(img, (max(int(w * scale), 1), max(int(h * scale), 1)),
+                      interpolation=cv2.INTER_AREA)
+
+
+def tamil_evidence(blocks):
+    """(tamil_char_count, tamil/alpha ratio) across raw OCR blocks. The ta
+    recognizer emits Tamil codepoints whenever Tamil script is present, so
+    near-zero counts mean an English-only document."""
+    tam = alpha = 0
+    for _, text, _ in blocks:
+        for c in text:
+            if 0x0B80 <= ord(c) <= 0x0BFF:
+                tam += 1
+            elif c.isalpha():
+                alpha += 1
+    return tam, tam / max(tam + alpha, 1)
+
+
 def extract(image_path):
+    t_total = time.perf_counter()
+    timings = {}
+
+    t0 = time.perf_counter()
     img = cv2.imread(image_path)
     if img is None:
         return {"error": f"cannot read image: {image_path}"}
+    timings["decode"] = round(time.perf_counter() - t0, 3)
 
-    cropped = deskew(auto_crop(img))
-    upscaled = upscale(cropped)
-    upscaled_gray = to_gray(upscaled)
+    # QR decoding is native code (GIL released) — overlap it with OCR.
+    # It gets the ORIGINAL image: small/degraded codes need every pixel.
+    qr_out = {"codes": []}
+
+    def _qr_worker():
+        t_qr = time.perf_counter()
+        try:
+            qr_out["codes"] = detect_codes(
+                img, deadline=time.monotonic() + QR_BUDGET_S)
+        except Exception:
+            qr_out["codes"] = []
+        qr_out["seconds"] = round(time.perf_counter() - t_qr, 3)
+
+    qr_thread = threading.Thread(target=_qr_worker, daemon=True)
+    qr_thread.start()
+
+    t0 = time.perf_counter()
+    work = cap_resolution(img)
+    timings["resize"] = round(time.perf_counter() - t0, 3)
 
     engine = "paddleocr"
     method_used = "raw"
     good, low, conf = [], [], 0.0
     moved_tamil = []
-    # Paddle's detector handles backgrounds/tilt itself and reads the native
-    # image best — feed the ORIGINAL; Tamil strips are cut at the same scale
-    tamil_gray = to_gray(img)
+    paddle_results = []
+    # Tamil strips are cut at the same scale Paddle saw
+    tamil_gray = to_gray(work)
 
+    t0 = time.perf_counter()
     try:
-        results = ocr_paddle(img)
-        good, low = partition_paddle(results)
+        paddle_results = ocr_paddle(work)
+        good, low = partition_paddle(paddle_results)
         if good:
             conf = (sum(c for _, _, c in good) / len(good)) * 100
     except Exception:
         good = []
+    timings["paddle"] = round(time.perf_counter() - t0, 3)
 
+    t0 = time.perf_counter()
     if len(good) < 2:
-        # Paddle unavailable or found nothing usable -> EasyOCR fallback
+        # Paddle unavailable or found nothing usable -> EasyOCR fallback.
+        # Crop/deskew/upscale feed only this branch, so their cost is paid
+        # only when the fallback actually runs.
         engine = "easyocr"
+        cropped = deskew(auto_crop(work))
+        upscaled = upscale(cropped)
+        upscaled_gray = to_gray(upscaled)
         tamil_gray = upscaled_gray
         reader = get_en_reader()
         best_method = analyze_image(upscaled)
@@ -915,8 +1084,25 @@ def extract(image_path):
                 pass
 
         good, moved_tamil = arbitrate_gray_zone(upscaled_gray, good)
+    timings["easyocr_fallback"] = round(time.perf_counter() - t0, 3)
 
-    tamil_lines, leftovers = ocr_tamil_regions(tamil_gray, low)
+    # Tamil gate: near-zero Tamil evidence in the (Tamil-capable) Paddle
+    # output means an English-only document — the whole re-OCR pass would
+    # accept nothing, so skip it. Fails open: any real Tamil trips the gate,
+    # and without Paddle there is no script signal, so the pass always runs.
+    t0 = time.perf_counter()
+    tam_chars, tam_ratio = tamil_evidence(paddle_results)
+    run_tamil = (
+        FORCE_TAMIL
+        or engine != "paddleocr"
+        or tam_chars >= TAMIL_GATE_CHARS
+        or tam_ratio >= TAMIL_GATE_RATIO
+    )
+    if run_tamil:
+        tamil_lines, leftovers = ocr_tamil_regions(tamil_gray, low)
+    else:
+        tamil_lines, leftovers = [], list(low)
+    timings["tamil"] = round(time.perf_counter() - t0, 3)
 
     # low-conf blocks that produced no Tamil but look like numbers are real
     # values (ticket serials, fare grids) — restore them rather than lose them
@@ -927,20 +1113,72 @@ def extract(image_path):
     text = "\n".join(t for _, t in all_lines)
 
     final_text = text.strip()
+
+    t0 = time.perf_counter()
+    fields = extract_fields(final_text)
+    timings["fields"] = round(time.perf_counter() - t0, 3)
+
+    t0 = time.perf_counter()
+    qr_thread.join(timeout=QR_BUDGET_S + 10.0)
+    timings["qr_wait"] = round(time.perf_counter() - t0, 3)
+    timings["qr"] = qr_out.get("seconds", 0.0)
+    timings["total"] = round(time.perf_counter() - t_total, 3)
+
     return {
         "text": final_text,
         "confidence": round(conf, 2),
         "blocks": len(good),
         "method": method_used,
         "engine": engine,
-        "qr_codes": detect_codes(img),
-        "fields": extract_fields(final_text),
+        "qr_codes": qr_out.get("codes", []),
+        "fields": fields,
+        "tamil_gate": {"tamil_chars": tam_chars,
+                       "ratio": round(tam_ratio, 4),
+                       "ran": bool(run_tamil)},
+        "timings": timings,
     }
 
 
+def serve_loop():
+    """Persistent worker mode (--serve): models load ONCE here, then one
+    JSON request per stdin line, one JSON reply per stdout line. The parent
+    (app/worker_pool.py) restarts the process if it dies or hangs."""
+    paddle_ok = True
+    try:
+        # warm the pipeline with real text so the first request pays no
+        # model-load or graph-build cost (a blank image skips rec entirely)
+        dummy = np.full((220, 640, 3), 255, dtype=np.uint8)
+        cv2.putText(dummy, "WARMUP 123", (20, 120),
+                    cv2.FONT_HERSHEY_SIMPLEX, 2.2, (0, 0, 0), 5)
+        ocr_paddle(dummy)
+    except Exception:
+        paddle_ok = False
+    print(json.dumps({"ready": True, "pid": os.getpid(), "paddle": paddle_ok}),
+          flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            req_id = req.get("id")
+            if req.get("op") == "ping":
+                print(json.dumps({"id": req_id, "pong": True}), flush=True)
+                continue
+            result = extract(req["path"])
+            print(json.dumps({"id": req_id, "result": result},
+                             ensure_ascii=False), flush=True)
+        except Exception as exc:
+            print(json.dumps({"id": req_id, "error": str(exc)}), flush=True)
+
+
 if __name__ == "__main__":
+    if "--serve" in sys.argv:
+        serve_loop()
+        sys.exit(0)
     if len(sys.argv) < 2:
-        print(json.dumps({"error": "usage: easyocr_extract.py <image> [image ...]"}))
+        print(json.dumps({"error": "usage: easyocr_extract.py <image> [image ...] | --serve"}))
         sys.exit(1)
     # batch mode: engines initialize once, one JSON line per input image
     any_ok = False

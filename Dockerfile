@@ -101,6 +101,15 @@ RUN python3 -c \
 
 
 # ---------------------------------------------------------
+# Persistent OCR worker pool: N warm model-loaded processes, each capped to
+# a bounded native thread team so they share the cores instead of thrashing
+# (kept below the model-download layers so changing them stays cache-cheap)
+# ---------------------------------------------------------
+ENV OCR_WORKERS=2
+ENV OCR_WORKER_THREADS=6
+
+
+# ---------------------------------------------------------
 # Application code
 # ---------------------------------------------------------
 COPY --chown=appuser:appuser app/ /app/app/
@@ -119,7 +128,7 @@ EXPOSE 8080
 HEALTHCHECK \
     --interval=30s \
     --timeout=5s \
-    --start-period=30s \
+    --start-period=120s \
     --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
 

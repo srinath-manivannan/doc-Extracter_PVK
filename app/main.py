@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from .extractor import extract_from_image, extract_from_pdf, is_easyocr_available, is_tesseract_available
+from .worker_pool import get_pool, pool_enabled
 from .store import BillStore, bill_from_fields
 
 
@@ -32,11 +33,14 @@ COUNTERS_LOCK = asyncio.Lock()
 
 
 def ocr_concurrency() -> int:
+    # default: match the warm worker count — queueing beyond it only grows
+    # per-request latency on a CPU-bound pipeline
+    default = get_pool().size if pool_enabled() else 3
     try:
-        value = int(os.getenv("OCR_CONCURRENCY", "3"))
-        return value if value > 0 else 3
+        value = int(os.getenv("OCR_CONCURRENCY", str(default)))
+        return value if value > 0 else default
     except ValueError:
-        return 3
+        return default
 
 
 OCR_SEMAPHORE = asyncio.Semaphore(ocr_concurrency())
@@ -55,7 +59,13 @@ async def lifespan(app: FastAPI):
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     STORE = BillStore(str(DATA_DIR))
+    if pool_enabled():
+        # spawn + warm the OCR workers in the background so the first real
+        # request hits loaded models instead of paying a cold start
+        get_pool().start()
     yield
+    if pool_enabled():
+        get_pool().shutdown()
 
 
 app = FastAPI(title="DocExtract API", version="1.1.0", lifespan=lifespan)
@@ -126,12 +136,17 @@ async def home() -> dict[str, Any]:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    return {
+    payload = {
         "status": "ok",
         "version": "1.1.0",
         "tesseract_available": is_tesseract_available(),
         "easyocr_available": is_easyocr_available(),
     }
+    if pool_enabled():
+        pool = get_pool()
+        payload["models_ready"] = pool.ready
+        payload["ocr_workers"] = {"total": pool.size, "ready": pool.ready_count}
+    return payload
 
 
 @app.post("/api/v1/extract", dependencies=[Depends(require_api_key)])
@@ -218,10 +233,17 @@ async def extract(request: Request, file: UploadFile = File(...)) -> Response:
                     "engine": out.engine,
                     "qr_codes": out.qr_codes,
                     "fields": out.fields,
+                    "timings": out.timings,
+                    "tamil_gate": out.tamil_gate,
                     "saved_bills": saved_bills,
                     "extracted_at": _now_iso(),
                     "duration_ms": int((time.time() - start) * 1000),
                 }
+                logger.info(
+                    "extract done request_id=%s engine=%s duration_ms=%s timings=%s tamil_gate=%s",
+                    request_id(request), out.engine, payload["duration_ms"],
+                    out.timings, out.tamil_gate,
+                )
             async with COUNTERS_LOCK:
                 TOTAL_PROCESSED += 1
             return JSONResponse(payload)

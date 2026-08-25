@@ -4,10 +4,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from .worker_pool import get_pool, pool_enabled
 
 
 @dataclass
@@ -24,6 +28,8 @@ class OCRResult:
     qr_codes: list[dict[str, str]] = field(default_factory=list)
     fields: dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    timings: dict[str, Any] = field(default_factory=dict)
+    tamil_gate: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -60,9 +66,29 @@ def _extract_json(output: str) -> str:
         return output[start : end + 1]
     return ""
 
+def _pool_wait_s() -> float:
+    try:
+        return float(os.getenv("OCR_POOL_WAIT_S", "120"))
+    except ValueError:
+        return 120.0
+
+
 def _run_easyocr(paths: list[str]) -> list[OCRResult]:
+    # fast path: persistent warm workers (models already loaded).
+    # OCR_MODE=subprocess restores the old one-shot behavior.
+    if pool_enabled():
+        pool = get_pool()
+        pool.start()
+        if pool.wait_ready(timeout=_pool_wait_s()):
+            outputs = pool.run_many(paths)
+            if outputs:
+                return [_ocr_result_from_easyocr(data) for data in outputs]
+    return _run_easyocr_subprocess(paths)
+
+
+def _run_easyocr_subprocess(paths: list[str]) -> list[OCRResult]:
     script = str(SCRIPT_PATH)
-    cmd = ["python3", script, *paths]
+    cmd = [sys.executable, script, *paths]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     results: list[OCRResult] = []
 
@@ -103,6 +129,8 @@ def _ocr_result_from_easyocr(data: dict[str, Any]) -> OCRResult:
         qr_codes=data.get("qr_codes") or [],
         fields=data.get("fields") or {},
         error=data.get("error") or "",
+        timings=data.get("timings") or {},
+        tamil_gate=data.get("tamil_gate") or {},
     )
 
 
@@ -217,6 +245,7 @@ def _extract_scanned_pdf(path: str, pages: int, upload_dir: str | None) -> PDFRe
                 "engine": out.engine,
                 "qr_codes": out.qr_codes or [],
                 "fields": out.fields or {},
+                "timings": out.timings or {},
             }
             if out.error:
                 page["error"] = out.error
@@ -244,14 +273,25 @@ def _extract_scanned_pdf(path: str, pages: int, upload_dir: str | None) -> PDFRe
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+@lru_cache(maxsize=1)
 def is_tesseract_available() -> bool:
     return shutil.which("tesseract") is not None
 
 
 def is_easyocr_available() -> bool:
+    # /health is polled — never pay a torch import per call. In worker mode
+    # readiness of the warm pool IS availability; the import probe (cached)
+    # only backs the legacy subprocess mode.
+    if pool_enabled():
+        return get_pool().ready
+    return _easyocr_import_ok()
+
+
+@lru_cache(maxsize=1)
+def _easyocr_import_ok() -> bool:
     try:
         proc = subprocess.run(
-            ["python3", "-c", "import easyocr; import cv2"],
+            [sys.executable, "-c", "import easyocr; import cv2"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=20,

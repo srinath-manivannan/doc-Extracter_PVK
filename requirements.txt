@@ -6,5 +6,7 @@ easyocr==1.7.2
 opencv-python-headless==5.0.0.93
 numpy==2.3.5
 pyzbar==0.1.9
-paddlepaddle==3.3.1
+# 3.0.x: last line where oneDNN (mkldnn) inference works — 3.3's PIR
+# executor crashes with it, and mkldnn is ~4x faster on dense documents
+paddlepaddle==3.0.0
 paddleocr==3.7.0
