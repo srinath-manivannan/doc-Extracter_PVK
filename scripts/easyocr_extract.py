@@ -92,7 +92,8 @@ def get_paddle():
         kwargs = dict(
             lang="ta",
             text_detection_model_name="PP-OCRv5_mobile_det",
-            text_recognition_model_name="ta_PP-OCRv5_mobile_rec",
+            text_recognition_model_name=os.getenv(
+                "OCR_REC_MODEL", "ta_PP-OCRv5_mobile_rec"),
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
@@ -102,11 +103,21 @@ def get_paddle():
             # CPU misbehaves.
             enable_mkldnn=os.getenv("OCR_ENABLE_MKLDNN", "1") != "0",
         )
+        # NOTE: PaddleOCR 3.x has no cpu_threads arg — native thread count
+        # comes from OMP_NUM_THREADS, set per worker in app/worker_pool.py.
+        # Batching the rec crops is the win on dense pages (~40 text lines).
+        kwargs["text_recognition_batch_size"] = _env_int("OCR_REC_BATCH", 16)
+        # detection input size drives how many line crops the recogniser
+        # must run — the dominant cost on dense pages. Lower it on small
+        # CPUs; 0 keeps the model default.
+        det_side = _env_int("OCR_DET_SIDE", 0)
+        if det_side:
+            kwargs["text_det_limit_side_len"] = det_side
+            kwargs["text_det_limit_type"] = os.getenv("OCR_DET_LIMIT_TYPE", "max")
         try:
-            PADDLE = PaddleOCR(cpu_threads=_env_int("OCR_CPU_THREADS", 4),
-                               text_recognition_batch_size=16,  # batch rec crops
-                               **kwargs)
+            PADDLE = PaddleOCR(**kwargs)
         except TypeError:
+            kwargs.pop("text_recognition_batch_size", None)
             PADDLE = PaddleOCR(**kwargs)
     return PADDLE
 
